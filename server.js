@@ -1,242 +1,163 @@
-const express = require('express');
+const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { URL } = require('url');
 
-const app = express();
-const PORT = Number(process.env.PORT || 10000);
-const HOST = '0.0.0.0';
+const PORT = Number(process.env.PORT || 3000);
 const ROOT = __dirname;
 
-const DEFAULT_PLAYLIST_URL = process.env.DEFAULT_PLAYLIST_URL || 'http://xbluex5k.xyz:8080/get.php?username=asan8442&password=6748442&type=m3u_plus';
+const DEFAULT_PLAYLIST_URL = process.env.DEFAULT_PLAYLIST_URL || '';
 const DEFAULT_EPG_URL = process.env.DEFAULT_EPG_URL || '';
-const DEFAULT_SOURCE_LABEL = process.env.DEFAULT_SOURCE_LABEL || 'Render Test M3U';
-const START_ROUTE = process.env.START_ROUTE || '#/live';
-const FORCE_DEFAULT_SOURCE = String(process.env.FORCE_DEFAULT_SOURCE || 'true') === 'true';
-const CLEAR_CACHE_ON_BOOT = String(process.env.CLEAR_CACHE_ON_BOOT || 'true') === 'true';
-const DEBUG_LEVEL = process.env.DEBUG_LEVEL || 'info';
+const DEFAULT_SOURCE_LABEL = process.env.DEFAULT_SOURCE_LABEL || 'Render Source';
 
-const TEXT_TYPES = [
-  'application/json',
-  'application/xml',
-  'application/x-mpegurl',
-  'application/vnd.apple.mpegurl',
-  'audio/mpegurl',
-  'audio/x-mpegurl',
-  'text/plain',
-  'text/xml'
-];
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.xml': 'application/xml; charset=utf-8',
+  '.m3u': 'audio/x-mpegurl; charset=utf-8',
+  '.m3u8': 'application/vnd.apple.mpegurl; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+};
 
-function isTextLike(url, contentType) {
-  const lowerType = String(contentType || '').toLowerCase();
-  const lowerUrl = String(url || '').toLowerCase();
-  return (
-    TEXT_TYPES.some((type) => lowerType.includes(type)) ||
-    lowerUrl.endsWith('.m3u') ||
-    lowerUrl.endsWith('.m3u8') ||
-    lowerUrl.endsWith('.xml') ||
-    lowerUrl.includes('type=m3u') ||
-    lowerUrl.includes('/player_api.php')
-  );
+function send(res, status, body, headers = {}) {
+  res.writeHead(status, headers);
+  res.end(body);
 }
 
-function makeProxyUrl(base, raw) {
-  const absolute = new URL(raw, base).toString();
-  return `/proxy?url=${encodeURIComponent(absolute)}`;
+function serveFile(reqPath, res) {
+  let safePath = decodeURIComponent(reqPath.split('?')[0]);
+  if (safePath === '/') safePath = '/index.html';
+  const abs = path.join(ROOT, safePath);
+  const normalized = path.normalize(abs);
+
+  if (!normalized.startsWith(ROOT)) {
+    return send(res, 403, 'Forbidden', {
+      'content-type': 'text/plain; charset=utf-8',
+    });
+  }
+
+  fs.readFile(normalized, (err, data) => {
+    if (err) {
+      return send(res, 404, 'Not found', {
+        'content-type': 'text/plain; charset=utf-8',
+      });
+    }
+
+    const ext = path.extname(normalized).toLowerCase();
+    send(res, 200, data, {
+      'content-type': MIME[ext] || 'application/octet-stream',
+    });
+  });
 }
 
-function rewriteM3UPlaylist(text, baseUrl) {
-  return text
-    .split(/\r?\n/)
-    .map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) return line;
-      try {
-        return makeProxyUrl(baseUrl, trimmed);
-      } catch {
-        return line;
-      }
-    })
-    .join('\n');
+function makeRuntimeConfig() {
+  return `window.__FIRATFLIX_RUNTIME__ = ${JSON.stringify(
+    {
+      defaultPlaylistUrl: DEFAULT_PLAYLIST_URL,
+      defaultEpgUrl: DEFAULT_EPG_URL,
+      defaultSourceLabel: DEFAULT_SOURCE_LABEL,
+    },
+    null,
+    2
+  )};\n`;
 }
 
-function rewriteM3U8Manifest(text, baseUrl) {
-  return text
-    .split(/\r?\n/)
-    .map((line) => {
-      const trimmed = line.trim();
-      if (!trimmed) return line;
+const server = http.createServer(async (req, res) => {
+  try {
+    const reqUrl = new URL(req.url, `http://${req.headers.host}`);
 
-      if (trimmed.startsWith('#')) {
-        return line.replace(/URI="([^"]+)"/g, (_match, raw) => {
-          try {
-            return `URI="${makeProxyUrl(baseUrl, raw)}"`;
-          } catch {
-            return `URI="${raw}"`;
+    if (reqUrl.pathname === '/health') {
+      return send(res, 200, 'ok', {
+        'content-type': 'text/plain; charset=utf-8',
+      });
+    }
+
+    if (reqUrl.pathname === '/runtime-config.js') {
+      return send(res, 200, makeRuntimeConfig(), {
+        'content-type': 'application/javascript; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+    }
+
+    if (reqUrl.pathname === '/proxy') {
+      const target = reqUrl.searchParams.get('url');
+
+      if (!target) {
+        return send(
+          res,
+          400,
+          JSON.stringify({ error: 'url param missing' }),
+          {
+            'content-type': 'application/json; charset=utf-8',
           }
-        });
+        );
       }
 
+      let upstream;
       try {
-        return makeProxyUrl(baseUrl, trimmed);
+        upstream = new URL(target);
       } catch {
-        return line;
+        return send(
+          res,
+          400,
+          JSON.stringify({ error: 'invalid url' }),
+          {
+            'content-type': 'application/json; charset=utf-8',
+          }
+        );
       }
-    })
-    .join('\n');
-}
 
-function copyHeaders(source, target, extras = {}) {
-  const blocked = new Set([
-    'content-length',
-    'content-encoding',
-    'transfer-encoding',
-    'connection',
-    'access-control-allow-origin',
-    'access-control-allow-credentials'
-  ]);
+      const upstreamRes = await fetch(upstream.toString(), {
+        method: 'GET',
+        redirect: 'follow',
+        headers: {
+          'user-agent': 'Mozilla/5.0 FIRATFLIX Render Proxy',
+          accept: '*/*',
+        },
+      });
 
-  source.forEach((value, key) => {
-    if (!blocked.has(String(key).toLowerCase())) {
-      target.set(key, value);
-    }
-  });
+      let body = await upstreamRes.text();
+      const type =
+        upstreamRes.headers.get('content-type') ||
+        'text/plain; charset=utf-8';
 
-  Object.entries(extras).forEach(([key, value]) => {
-    if (value != null) target.set(key, value);
-  });
+      if (
+        /m3u|mpegurl/i.test(type) ||
+        /\.m3u8?($|\?)/i.test(upstream.pathname)
+      ) {
+        body = body.replace(
+          /^(https?:\/\/[^\s#]+)$/gim,
+          (m) => `/proxy?url=${encodeURIComponent(m)}`
+        );
+      }
 
-  return target;
-}
-
-app.get('/healthz', (_req, res) => {
-  res.type('application/json').send(JSON.stringify({ ok: true }));
-});
-
-app.get('/runtime-config.js', (_req, res) => {
-  res.type('application/javascript').send(`window.FIRATFLIX_RUNTIME_CONFIG = ${JSON.stringify({
-    forceDefaultSource: FORCE_DEFAULT_SOURCE,
-    clearCacheOnBoot: CLEAR_CACHE_ON_BOOT,
-    startRoute: START_ROUTE,
-    debugLevel: DEBUG_LEVEL,
-    defaultSource: {
-      id: 'source-runtime-m3u',
-      type: 'm3u',
-      label: DEFAULT_SOURCE_LABEL,
-      playlistUrl: DEFAULT_PLAYLIST_URL,
-      epgUrl: DEFAULT_EPG_URL,
-      createdAt: new Date().toISOString()
-    }
-  }, null, 2)};`);
-});
-
-app.get('/proxy', async (req, res) => {
-  const target = req.query.url;
-  if (!target) {
-    return res.status(400).type('text/plain').send('Eksik url parametresi.');
-  }
-
-  let upstreamUrl;
-  try {
-    upstreamUrl = new URL(target);
-  } catch {
-    return res.status(400).type('text/plain').send('Geçersiz url parametresi.');
-  }
-
-  if (!/^https?:$/i.test(upstreamUrl.protocol)) {
-    return res.status(400).type('text/plain').send('Sadece http/https hedeflere izin veriliyor.');
-  }
-
-  const upstreamHeaders = new Headers();
-  const rangeHeader = req.get('range');
-  const acceptHeader = req.get('accept');
-  const refererHeader = req.get('referer');
-  const originHeader = req.get('origin');
-
-  if (rangeHeader) upstreamHeaders.set('range', rangeHeader);
-  if (acceptHeader) upstreamHeaders.set('accept', acceptHeader);
-  if (refererHeader) upstreamHeaders.set('referer', refererHeader);
-  if (originHeader) upstreamHeaders.set('origin', originHeader);
-  upstreamHeaders.set('user-agent', req.get('user-agent') || 'Mozilla/5.0 FIRATFLIX Render Proxy');
-
-  const upstreamMethod = req.method === 'HEAD' ? 'GET' : req.method;
-
-  let upstreamResponse;
-  try {
-    upstreamResponse = await fetch(upstreamUrl, {
-      method: upstreamMethod,
-      headers: upstreamHeaders,
-      redirect: 'follow'
-    });
-  } catch (error) {
-    return res.status(502).type('application/json').send(JSON.stringify({
-      error: 'Upstream fetch failed',
-      detail: error && error.message ? error.message : String(error),
-      target: String(upstreamUrl)
-    }));
-  }
-
-  const contentType = upstreamResponse.headers.get('content-type') || 'application/octet-stream';
-
-  if (req.method === 'HEAD') {
-    const headers = copyHeaders(upstreamResponse.headers, new Headers(), {
-      'cache-control': 'no-store',
-      'access-control-allow-origin': '*'
-    });
-    headers.forEach((value, key) => res.setHeader(key, value));
-    return res.status(upstreamResponse.status).end();
-  }
-
-  if (isTextLike(upstreamUrl.toString(), contentType)) {
-    let body = await upstreamResponse.text();
-    const lowerUrl = upstreamUrl.toString().toLowerCase();
-
-    if (lowerUrl.endsWith('.m3u8') || contentType.toLowerCase().includes('mpegurl')) {
-      body = rewriteM3U8Manifest(body, upstreamUrl);
-    } else if (lowerUrl.endsWith('.m3u') || lowerUrl.includes('type=m3u')) {
-      body = rewriteM3UPlaylist(body, upstreamUrl);
+      return send(res, upstreamRes.status, body, {
+        'content-type': type,
+        'cache-control': 'no-store',
+        'access-control-allow-origin': '*',
+      });
     }
 
-    const headers = copyHeaders(upstreamResponse.headers, new Headers(), {
-      'content-type': contentType,
-      'cache-control': 'no-store',
-      'access-control-allow-origin': '*'
-    });
-    headers.forEach((value, key) => res.setHeader(key, value));
-    return res.status(upstreamResponse.status).send(body);
+    return serveFile(reqUrl.pathname, res);
+  } catch (err) {
+    return send(
+      res,
+      500,
+      JSON.stringify({ error: err.message || 'server error' }),
+      {
+        'content-type': 'application/json; charset=utf-8',
+      }
+    );
   }
-
-  const headers = copyHeaders(upstreamResponse.headers, new Headers(), {
-    'cache-control': 'no-store',
-    'access-control-allow-origin': '*'
-  });
-  headers.forEach((value, key) => res.setHeader(key, value));
-  res.status(upstreamResponse.status);
-
-  if (!upstreamResponse.body) {
-    return res.end();
-  }
-
-  const nodeStream = require('stream').Readable.fromWeb(upstreamResponse.body);
-  nodeStream.on('error', () => res.end());
-  nodeStream.pipe(res);
 });
 
-app.use(express.static(ROOT, {
-  extensions: ['html'],
-  setHeaders: (res, filePath) => {
-    if (filePath.endsWith('.js')) {
-      res.setHeader('Cache-Control', 'public, max-age=300');
-    }
-  }
-}));
-
-app.get('*', (req, res, next) => {
-  if (req.path.startsWith('/proxy') || req.path.startsWith('/healthz') || req.path.startsWith('/runtime-config.js')) {
-    return next();
-  }
-  res.sendFile(path.join(ROOT, 'index.html'));
-});
-
-app.listen(PORT, HOST, () => {
-  console.log(`FIRATFLIX Render proxy listening on http://${HOST}:${PORT}`);
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`FIRATFLIX server listening on ${PORT}`);
 });
