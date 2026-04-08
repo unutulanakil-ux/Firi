@@ -1,20 +1,87 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="tr">
-  <head>
+<head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta
-      name="description"
-      content="FIRATFLIX OMEGA TV - static TV-first IPTV, VOD and Series launcher."
-    >
-    <title>FIRATFLIX OMEGA TV</title>
-    <link rel="icon" type="image/svg+xml" href="./brand/firatflix-mark.svg">
-    <script src="./runtime-config.js"></script>
-    <script src="./boot-override.js"></script>
-    <script type="module" crossorigin src="./assets/index-DpGMQBWH.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-Dh-Xu63u.css">
-  </head>
-  <body>
-    <div id="app"></div>
-  </body>
-</html>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>FIRATFLİX - Firi</title>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    <style>
+        /* FIRAT TECH PREMIUM STYLE */
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { background: #0a0a0b; color: #e1e1e1; font-family: sans-serif; overflow: hidden; height: 100vh; }
+        .navbar { height: 70px; background: #121214; display: flex; align-items: center; padding: 0 25px; border-bottom: 2px solid #19c0ff; justify-content: space-between; }
+        .logo-box { display: flex; align-items: center; gap: 10px; }
+        .logo-f { background: #19c0ff; color: #000; padding: 5px 12px; border-radius: 8px; font-weight: bold; font-size: 24px; }
+        .brand-name { font-size: 20px; font-weight: 800; letter-spacing: 1px; }
+        .layout { display: flex; height: calc(100vh - 70px); }
+        .sidebar { width: 240px; background: #121214; padding: 20px; border-right: 1px solid #222; overflow-y: auto; }
+        .cat-btn { padding: 12px 15px; border-radius: 8px; margin-bottom: 8px; cursor: pointer; transition: 0.3s; border: 1px solid transparent; }
+        .cat-btn:focus { outline: none; border-color: #19c0ff; background: rgba(25, 192, 255, 0.1); transform: scale(1.02); }
+        .main-grid { flex: 1; padding: 20px; display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 15px; overflow-y: auto; background: #0d0d0f; }
+        .card { background: #1c1c1f; border-radius: 10px; padding: 15px; text-align: center; border: 2px solid transparent; cursor: pointer; }
+        .card:focus { outline: none; border-color: #19c0ff; transform: scale(1.05); }
+        .modal { position: fixed; inset: 0; background: #000; z-index: 9999; display: none; }
+        .modal.active { display: flex; flex-direction: column; }
+        video { width: 100%; height: 100%; }
+        .close-btn { position: absolute; top: 15px; right: 15px; background: #19c0ff; color: #000; padding: 10px 20px; border: none; font-weight: bold; border-radius: 5px; cursor: pointer; }
+    </style>
+</head>
+<body>
+    <div class="navbar">
+        <div class="logo-box"><span class="logo-f">F</span><span class="brand-name">FIRATFLİX</span></div>
+        <div id="status" style="color:#19c0ff; font-size:12px;">SİSTEM HAZIR</div>
+    </div>
+    <div class="layout">
+        <aside class="sidebar" id="categories"></aside>
+        <main class="main-grid" id="items"></main>
+    </div>
+    <div id="playerModal" class="modal">
+        <button id="closeBtn" class="close-btn">GERİ DÖN</button>
+        <video id="videoPlayer" controls autoplay></video>
+    </div>
+
+    <script>
+        // TV UYUMLU ES5 KODLARI
+        var app = {
+            data: [],
+            init: function() {
+                this.loadData();
+                this.setupKeys();
+            },
+            loadData: function() {
+                var self = this;
+                // Kendi API veya JSON yolunu buraya ekle
+                // Örnek: this.renderGrid([{name: "Test Kanal", url: "..."}]);
+                document.getElementById('status').innerText = "Bağlanıyor...";
+            },
+            renderGrid: function(list) {
+                var grid = document.getElementById('items');
+                grid.innerHTML = "";
+                for(var i=0; i<list.length; i++) {
+                    var card = document.createElement('div');
+                    card.className = "card"; card.tabIndex = 0;
+                    card.innerHTML = "<h4>" + list[i].name + "</h4>";
+                    card.onclick = (function(url){ return function(){ app.play(url); }})(list[i].url);
+                    grid.appendChild(card);
+                }
+            },
+            play: function(url) {
+                var modal = document.getElementById('playerModal');
+                var video = document.getElementById('videoPlayer');
+                modal.classList.add('active');
+                if (Hls.isSupported() && url.indexOf('.m3u8') > -1) {
+                    var hls = new Hls(); hls.loadSource(url); hls.attachMedia(video);
+                } else { video.src = url; }
+            },
+            setupKeys: function() {
+                document.getElementById('closeBtn').onclick = function() {
+                    document.getElementById('playerModal').classList.remove('active');
+                    document.getElementById('videoPlayer').pause();
+                };
+            }
+        };
+        window.onload = function() { app.init(); };
+    </script>
+</body>
+  </html>
+  
