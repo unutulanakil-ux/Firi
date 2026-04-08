@@ -1,17 +1,13 @@
 {
-  "name": "firatflix-render-proxy",
-  "version": "1.0.0",
+  "name": "firatflix-render-ready",
+  "version": "1.0.2",
   "private": true,
-  "description": "FIRATFLIX static build wrapped for Render web service with proxy endpoint",
+  "description": "FIRATFLIX render deployment without external npm deps",
   "main": "server.js",
-  "scripts": {
-    "start": "node server.js"
-  },
   "engines": {
     "node": "20.x"
   },
-  "dependencies": {
-    "express": "^4.21.2"
-  },
-  "packageManager": "npm@10.8.2"
+  "scripts": {
+    "start": "node server.js"
+  }
 }
