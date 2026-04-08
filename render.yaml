@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: firatflix-render-proxy
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: DEFAULT_PLAYLIST_URL
+        sync: false
+      - key: DEFAULT_EPG_URL
+        sync: false
+      - key: DEFAULT_SOURCE_LABEL
+        value: Render Test M3U
+      - key: START_ROUTE
+        value: '#/live'
+      - key: FORCE_DEFAULT_SOURCE
+        value: 'true'
+      - key: CLEAR_CACHE_ON_BOOT
+        value: 'true'
+      - key: DEBUG_LEVEL
+        value: info
