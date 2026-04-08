@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="description" content="FIRATFLIX OMEGA TV - TV uyumlu klasik script sürümü.">
+    <title>FIRATFLIX OMEGA TV</title>
+    <link rel="icon" type="image/svg+xml" href="./brand/firatflix-mark.svg">
+    <script src="./tv-polyfills.js"></script>
+    <script src="./runtime-config.js"></script>
+    <script src="./boot-override.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-Dh-Xu63u.css">
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="tv-compat-error" style="display:none;position:fixed;left:20px;right:20px;top:20px;z-index:99999;background:#0b1f34;color:#fff;padding:18px;border:1px solid rgba(255,255,255,.15);border-radius:14px;font-family:Arial,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.35)">
+      <div style="font-size:22px;font-weight:700;margin-bottom:8px">FIRATFLİX başlatılamadı</div>
+      <div style="font-size:15px;opacity:.92;line-height:1.45">TV tarayıcısı bu sürümü tam desteklemiyor olabilir. Uygulama klasik script ve polyfill ile açılmaya çalıştı. Yine de boş ekran kalıyorsa daha hafif TV-Lite sayfası gerekir.</div>
+    </div>
+    <script>
+      window.__FIRATFLIX_BOOT_CHECK__ = window.setTimeout(function () {
+        var app = document.getElementById('app');
+        var box = document.getElementById('tv-compat-error');
+        if (app && !app.children.length && box) box.style.display = 'block';
+      }, 5000);
+    </script>
+    <script src="./assets/app-tv-compat.js"></script>
+  </body>
+</html>

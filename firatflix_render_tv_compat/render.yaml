@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: firatflix-tv-compat
+    env: node
+    plan: free
+    buildCommand: true
+    startCommand: npm start
+    envVars:
+      - key: DEFAULT_SOURCE_LABEL
+        value: XBlue Test M3U
