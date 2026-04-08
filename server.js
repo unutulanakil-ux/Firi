@@ -1,4 +1,5 @@
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
@@ -34,6 +35,7 @@ function send(res, status, body, headers = {}) {
 function serveFile(reqPath, res) {
   let safePath = decodeURIComponent(reqPath.split('?')[0]);
   if (safePath === '/') safePath = '/index.html';
+
   const abs = path.join(ROOT, safePath);
   const normalized = path.normalize(abs);
 
@@ -67,6 +69,78 @@ function makeRuntimeConfig() {
     null,
     2
   )};\n`;
+}
+
+function isRedirect(statusCode) {
+  return [301, 302, 303, 307, 308].includes(Number(statusCode || 0));
+}
+
+function upstreamRequest(targetUrl, redirectCount = 0) {
+  return new Promise((resolve, reject) => {
+    if (redirectCount > 5) {
+      reject(new Error('too many redirects'));
+      return;
+    }
+
+    const lib = targetUrl.protocol === 'https:' ? https : http;
+
+    const req = lib.request(
+      targetUrl,
+      {
+        method: 'GET',
+        headers: {
+          Host: targetUrl.host,
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+          Accept: '*/*',
+          'Accept-Language': 'tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7',
+          'Accept-Encoding': 'identity',
+          'Cache-Control': 'no-cache',
+          Pragma: 'no-cache',
+          Connection: 'close',
+          Referer: `${targetUrl.origin}/`,
+          Origin: targetUrl.origin,
+        },
+        timeout: 15000,
+      },
+      (upstreamRes) => {
+        const statusCode = upstreamRes.statusCode || 502;
+        const location = upstreamRes.headers.location;
+
+        if (isRedirect(statusCode) && location) {
+          const nextUrl = new URL(location, targetUrl);
+          upstreamRes.resume();
+          return resolve(upstreamRequest(nextUrl, redirectCount + 1));
+        }
+
+        const chunks = [];
+
+        upstreamRes.on('data', (chunk) => chunks.push(chunk));
+        upstreamRes.on('end', () => {
+          resolve({
+            statusCode,
+            headers: upstreamRes.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+            finalUrl: targetUrl.toString(),
+          });
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('upstream timeout'));
+    });
+
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function rewritePlaylistUrls(body) {
+  return body.replace(
+    /^(https?:\/\/[^\s#]+)$/gim,
+    (m) => `/proxy?url=${encodeURIComponent(m)}`
+  );
 }
 
 const server = http.createServer(async (req, res) => {
@@ -114,35 +188,45 @@ const server = http.createServer(async (req, res) => {
         );
       }
 
-      const upstreamRes = await fetch(upstream.toString(), {
-        method: 'GET',
-        redirect: 'follow',
-        headers: {
-          'user-agent': 'Mozilla/5.0 FIRATFLIX Render Proxy',
-          accept: '*/*',
-        },
-      });
+      try {
+        const upstreamRes = await upstreamRequest(upstream);
 
-      let body = await upstreamRes.text();
-      const type =
-        upstreamRes.headers.get('content-type') ||
-        'text/plain; charset=utf-8';
+        let body = upstreamRes.body;
+        const type =
+          upstreamRes.headers['content-type'] || 'text/plain; charset=utf-8';
 
-      if (
-        /m3u|mpegurl/i.test(type) ||
-        /\.m3u8?($|\?)/i.test(upstream.pathname)
-      ) {
-        body = body.replace(
-          /^(https?:\/\/[^\s#]+)$/gim,
-          (m) => `/proxy?url=${encodeURIComponent(m)}`
+        if (
+          /m3u|mpegurl/i.test(type) ||
+          /\.m3u8?($|\?)/i.test(upstreamRes.finalUrl) ||
+          /\.m3u8?($|\?)/i.test(upstream.pathname)
+        ) {
+          body = rewritePlaylistUrls(body);
+        }
+
+        console.log(`[proxy] ${upstreamRes.statusCode} ${upstreamRes.finalUrl}`);
+
+        return send(res, upstreamRes.statusCode, body, {
+          'content-type': type,
+          'cache-control': 'no-store',
+          'access-control-allow-origin': '*',
+        });
+      } catch (err) {
+        console.error('[proxy] error', err && err.message ? err.message : err);
+
+        return send(
+          res,
+          502,
+          JSON.stringify({
+            error: err && err.message ? err.message : 'proxy error',
+            target: upstream.toString(),
+          }),
+          {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+            'access-control-allow-origin': '*',
+          }
         );
       }
-
-      return send(res, upstreamRes.status, body, {
-        'content-type': type,
-        'cache-control': 'no-store',
-        'access-control-allow-origin': '*',
-      });
     }
 
     return serveFile(reqUrl.pathname, res);
