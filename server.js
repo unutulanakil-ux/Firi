@@ -71,79 +71,195 @@ function makeRuntimeConfig() {
   )};\n`;
 }
 
+function strictHttpUrl(target) {
+  try {
+    const p = new URL(target);
+    return p.protocol === 'http:' || p.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function isRedirect(statusCode) {
   return [301, 302, 303, 307, 308].includes(Number(statusCode || 0));
 }
 
-function upstreamRequest(targetUrl, redirectCount = 0) {
-  return new Promise((resolve, reject) => {
-    if (redirectCount > 5) {
-      reject(new Error('too many redirects'));
-      return;
-    }
+function resolveHeaders(req, targetUrl) {
+  const headers = {
+    'User-Agent':
+      req.headers['user-agent'] ||
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+    'Accept': req.headers['accept'] || '*/*',
+    'Accept-Encoding': 'identity',
+    'Connection': 'close',
+    'Host': targetUrl.host,
+  };
 
-    const lib = targetUrl.protocol === 'https:' ? https : http;
+  if (req.headers.range) {
+    headers['Range'] = req.headers.range;
+  }
 
-    const req = lib.request(
-      targetUrl,
-      {
-        method: 'GET',
-        headers: {
-          Host: targetUrl.host,
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-          Accept: '*/*',
-          'Accept-Language': 'tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7',
-          'Accept-Encoding': 'identity',
-          'Cache-Control': 'no-cache',
-          Pragma: 'no-cache',
-          Connection: 'close',
-          Referer: `${targetUrl.origin}/`,
-          Origin: targetUrl.origin,
-        },
-        timeout: 15000,
-      },
-      (upstreamRes) => {
-        const statusCode = upstreamRes.statusCode || 502;
-        const location = upstreamRes.headers.location;
-
-        if (isRedirect(statusCode) && location) {
-          const nextUrl = new URL(location, targetUrl);
-          upstreamRes.resume();
-          return resolve(upstreamRequest(nextUrl, redirectCount + 1));
-        }
-
-        const chunks = [];
-
-        upstreamRes.on('data', (chunk) => chunks.push(chunk));
-        upstreamRes.on('end', () => {
-          resolve({
-            statusCode,
-            headers: upstreamRes.headers,
-            body: Buffer.concat(chunks).toString('utf8'),
-            finalUrl: targetUrl.toString(),
-          });
-        });
-      }
-    );
-
-    req.on('timeout', () => {
-      req.destroy(new Error('upstream timeout'));
-    });
-
-    req.on('error', reject);
-    req.end();
-  });
+  return headers;
 }
 
-function rewritePlaylistUrls(body) {
-  return body.replace(
-    /^(https?:\/\/[^\s#]+)$/gim,
-    (m) => `/proxy?url=${encodeURIComponent(m)}`
+function shouldTreatAsM3U8(contentType, targetUrl) {
+  const type = String(contentType || '').toLowerCase();
+  const p = targetUrl.pathname.toLowerCase();
+  return (
+    p.includes('.m3u8') ||
+    type.includes('application/vnd.apple.mpegurl') ||
+    type.includes('application/x-mpegurl')
   );
 }
 
-const server = http.createServer(async (req, res) => {
+function rewriteM3U8(body, sourceUrl) {
+  body = body.replace(/URI="([^"]+)"/g, (_, uri) => {
+    const full = new URL(uri, sourceUrl).toString();
+    return `URI="/proxy?url=${encodeURIComponent(full)}"`;
+  });
+
+  const lines = body.split(/\r?\n/);
+  const out = [];
+
+  for (const line of lines) {
+    const s = line.trim();
+    if (!s || s.startsWith('#')) {
+      out.push(line);
+    } else {
+      const full = new URL(s, sourceUrl).toString();
+      out.push(`/proxy?url=${encodeURIComponent(full)}`);
+    }
+  }
+
+  return out.join('\n');
+}
+
+function passthroughHeaders(upstreamHeaders, isPlaylist) {
+  const headers = {
+    'Cache-Control': 'no-store',
+    'Access-Control-Allow-Origin': '*',
+  };
+
+  const allowed = [
+    'content-type',
+    'content-range',
+    'accept-ranges',
+    'etag',
+    'last-modified',
+  ];
+
+  for (const key of allowed) {
+    if (upstreamHeaders[key]) {
+      headers[key] = upstreamHeaders[key];
+    }
+  }
+
+  if (isPlaylist && !headers['content-type']) {
+    headers['content-type'] = 'application/vnd.apple.mpegurl; charset=utf-8';
+  }
+
+  return headers;
+}
+
+function proxyRequest(req, res, targetUrl, redirectCount = 0) {
+  if (redirectCount > 5) {
+    return send(
+      res,
+      502,
+      JSON.stringify({ error: 'too many redirects', target: targetUrl.toString() }),
+      { 'content-type': 'application/json; charset=utf-8' }
+    );
+  }
+
+  const lib = targetUrl.protocol === 'https:' ? https : http;
+
+  const upstreamReq = lib.request(
+    targetUrl,
+    {
+      method: 'GET',
+      headers: resolveHeaders(req, targetUrl),
+      timeout: 10000,
+    },
+    (upstreamRes) => {
+      const statusCode = upstreamRes.statusCode || 502;
+      const location = upstreamRes.headers.location;
+
+      if (isRedirect(statusCode) && location) {
+        const nextUrl = new URL(location, targetUrl);
+        upstreamRes.resume();
+        return proxyRequest(req, res, nextUrl, redirectCount + 1);
+      }
+
+      const contentType = upstreamRes.headers['content-type'] || '';
+      const isM3U8 = shouldTreatAsM3U8(contentType, targetUrl);
+
+      console.log(`[proxy] ${statusCode} ${targetUrl.toString()}`);
+
+      if (isM3U8) {
+        const chunks = [];
+        upstreamRes.on('data', (chunk) => chunks.push(chunk));
+        upstreamRes.on('end', () => {
+          try {
+            const text = Buffer.concat(chunks).toString('utf8');
+            const rewritten = rewriteM3U8(text, targetUrl.toString());
+            res.writeHead(200, passthroughHeaders(upstreamRes.headers, true));
+            res.end(rewritten);
+          } catch (err) {
+            send(
+              res,
+              502,
+              `Playlist hatasi: ${err.message || 'unknown error'}`,
+              { 'content-type': 'text/plain; charset=utf-8' }
+            );
+          }
+        });
+        upstreamRes.on('error', (err) => {
+          send(
+            res,
+            502,
+            `Playlist hatasi: ${err.message || 'unknown error'}`,
+            { 'content-type': 'text/plain; charset=utf-8' }
+          );
+        });
+        return;
+      }
+
+      const headers = passthroughHeaders(upstreamRes.headers, false);
+      res.writeHead(statusCode, headers);
+
+      upstreamRes.on('error', (err) => {
+        console.error('[proxy] upstream stream error', err.message || err);
+        try {
+          res.end();
+        } catch {}
+      });
+
+      upstreamRes.pipe(res);
+    }
+  );
+
+  upstreamReq.setTimeout(180000, () => {
+    upstreamReq.destroy(new Error('upstream timeout'));
+  });
+
+  upstreamReq.on('error', (err) => {
+    console.error('[proxy] error', err.message || err);
+    send(
+      res,
+      502,
+      JSON.stringify({ error: err.message || 'proxy error', target: targetUrl.toString() }),
+      {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'access-control-allow-origin': '*',
+      }
+    );
+  });
+
+  upstreamReq.end();
+}
+
+const server = http.createServer((req, res) => {
   try {
     const reqUrl = new URL(req.url, `http://${req.headers.host}`);
 
@@ -161,72 +277,15 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (reqUrl.pathname === '/proxy') {
-      const target = reqUrl.searchParams.get('url');
+      const target = (reqUrl.searchParams.get('url') || '').trim();
 
-      if (!target) {
-        return send(
-          res,
-          400,
-          JSON.stringify({ error: 'url param missing' }),
-          {
-            'content-type': 'application/json; charset=utf-8',
-          }
-        );
-      }
-
-      let upstream;
-      try {
-        upstream = new URL(target);
-      } catch {
-        return send(
-          res,
-          400,
-          JSON.stringify({ error: 'invalid url' }),
-          {
-            'content-type': 'application/json; charset=utf-8',
-          }
-        );
-      }
-
-      try {
-        const upstreamRes = await upstreamRequest(upstream);
-
-        let body = upstreamRes.body;
-        const type =
-          upstreamRes.headers['content-type'] || 'text/plain; charset=utf-8';
-
-        if (
-          /m3u|mpegurl/i.test(type) ||
-          /\.m3u8?($|\?)/i.test(upstreamRes.finalUrl) ||
-          /\.m3u8?($|\?)/i.test(upstream.pathname)
-        ) {
-          body = rewritePlaylistUrls(body);
-        }
-
-        console.log(`[proxy] ${upstreamRes.statusCode} ${upstreamRes.finalUrl}`);
-
-        return send(res, upstreamRes.statusCode, body, {
-          'content-type': type,
-          'cache-control': 'no-store',
-          'access-control-allow-origin': '*',
+      if (!strictHttpUrl(target)) {
+        return send(res, 400, 'Gecersiz URL', {
+          'content-type': 'text/plain; charset=utf-8',
         });
-      } catch (err) {
-        console.error('[proxy] error', err && err.message ? err.message : err);
-
-        return send(
-          res,
-          502,
-          JSON.stringify({
-            error: err && err.message ? err.message : 'proxy error',
-            target: upstream.toString(),
-          }),
-          {
-            'content-type': 'application/json; charset=utf-8',
-            'cache-control': 'no-store',
-            'access-control-allow-origin': '*',
-          }
-        );
       }
+
+      return proxyRequest(req, res, new URL(target), 0);
     }
 
     return serveFile(reqUrl.pathname, res);
