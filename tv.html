@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>FIRATFLIX TV Lite</title>
+  <link rel="stylesheet" href="/assets/tv-lite.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand-wrap">
+        <div class="brand-mark">F</div>
+        <div class="brand-text">
+          <div class="brand-title">FIRATFLIX</div>
+          <div class="brand-subtitle">TV Lite</div>
+        </div>
+      </div>
+      <div id="status" class="status">Hazırlanıyor...</div>
+    </header>
+
+    <section class="hero">
+      <h1>TV için hafif sürüm</h1>
+      <p>Eski TV tarayıcıları için sade kanal ve içerik listesi.</p>
+      <div class="hero-actions">
+        <button id="reloadBtn" class="action-btn focusable" data-focus-index="0">Yenile</button>
+        <button id="liveTab" class="action-btn focusable active" data-focus-index="1">Canlı TV</button>
+        <button id="movieTab" class="action-btn focusable" data-focus-index="2">Filmler</button>
+        <button id="seriesTab" class="action-btn focusable" data-focus-index="3">Diziler</button>
+      </div>
+    </section>
+
+    <section class="content">
+      <aside class="sidebar">
+        <div class="panel-title">Kategoriler</div>
+        <div id="categoryList" class="category-list"></div>
+      </aside>
+
+      <main class="main">
+        <div class="panel-title" id="listTitle">İçerikler</div>
+        <div id="message" class="message">Liste bekleniyor...</div>
+        <div id="items" class="items-grid"></div>
+      </main>
+    </section>
+  </div>
+
+  <div id="playerModal" class="player-modal hidden">
+    <div class="player-card">
+      <div class="player-head">
+        <div id="playerTitle">Oynatıcı</div>
+        <button id="closePlayer" class="action-btn focusable">Kapat</button>
+      </div>
+      <video id="player" controls autoplay playsinline></video>
+      <div class="player-help">Bazı TV tarayıcılarında video doğrudan açılmayabilir. Açılmazsa aynı linki harici player ile dene.</div>
+    </div>
+  </div>
+
+  <script src="/runtime-config.js"></script>
+  <script src="/assets/tv-lite.js"></script>
+</body>
+</html>
